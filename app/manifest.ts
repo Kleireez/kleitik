@@ -1,11 +1,25 @@
 import type { MetadataRoute } from "next";
 
-export default function manifest(): MetadataRoute.Manifest {
+type ExtendedManifest = MetadataRoute.Manifest & {
+  share_target?: {
+    action: string;
+    method?: "GET" | "POST";
+    enctype?: string;
+    params: {
+      title?: string;
+      text?: string;
+      url?: string;
+    };
+  };
+};
+
+export default function manifest(): ExtendedManifest {
   return {
     name: "kleitik — TikTok Downloader",
     short_name: "kleitik",
     description: "Unduh video HD & foto slide TikTok tanpa watermark.",
     start_url: "/",
+    scope: "/",
     display: "standalone",
     background_color: "#09090B",
     theme_color: "#09090B",
@@ -21,5 +35,14 @@ export default function manifest(): MetadataRoute.Manifest {
         type: "image/png",
       },
     ],
+    share_target: {
+      action: "/",
+      method: "GET",
+      params: {
+        title: "title",
+        text: "text",
+        url: "url",
+      },
+    },
   };
 }

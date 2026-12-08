@@ -51,6 +51,7 @@ export default function Home() {
   const [progressMap, setProgressMap] = useState<Record<string, number | null>>(
     {},
   );
+  const hasHandledShareRef = useRef(false);
 
   // State player video
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -71,6 +72,40 @@ export default function Home() {
     } catch {
       // Abaikan jika storage tidak tersedia
     }
+  }, []);
+
+  useEffect(() => {
+    // 1. Daftarkan Service Worker minimal untuk instalasi WebAPK Android
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {
+        // Abaikan jika registrasi gagal di mode incognito/browser lama
+      });
+    }
+
+    // 2. Tangkap parameter kiriman dari menu Share Android
+    if (hasHandledShareRef.current) return;
+
+    const params = new URLSearchParams(window.location.search);
+    const sharedPayload = [
+      params.get("url"),
+      params.get("text"),
+      params.get("title"),
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    if (!sharedPayload) return;
+
+    const sharedUrl = extractTikTokUrl(sharedPayload);
+    if (sharedUrl && sharedUrl.includes("tiktok.com")) {
+      hasHandledShareRef.current = true;
+      setUrl(sharedUrl);
+      fetchContent(sharedUrl);
+    }
+
+    // Bersihkan query string agar refresh halaman tidak memproses ulang tautan lama
+    window.history.replaceState({}, "", "/");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const resetMediaState = () => {
