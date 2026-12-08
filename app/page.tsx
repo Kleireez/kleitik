@@ -52,6 +52,8 @@ export default function Home() {
     {},
   );
   const hasHandledShareRef = useRef(false);
+  const [clipboardUrl, setClipboardUrl] = useState<string | null>(null);
+  const lastSeenClipboardRef = useRef("");
 
   // State player video
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -106,6 +108,63 @@ export default function Home() {
     // Bersihkan query string agar refresh halaman tidak memproses ulang tautan lama
     window.history.replaceState({}, "", "/");
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const checkClipboard = async () => {
+      if (document.visibilityState !== "visible") return;
+      if (!navigator.clipboard?.readText) return;
+
+      // Pastikan izin clipboard sudah diberikan agar tidak memicu prompt tiba-tiba
+      let isGranted = false;
+      try {
+        if ("permissions" in navigator) {
+          const status = await navigator.permissions.query({
+            name: "clipboard-read" as PermissionName,
+          });
+          isGranted = status.state === "granted";
+        }
+      } catch {
+        // Safari/Firefox tidak mendukung query clipboard-read; lewatkan diam-diam
+        return;
+      }
+
+      if (!isGranted) return;
+
+      try {
+        const text = await navigator.clipboard.readText();
+        if (!text) return;
+
+        const detected = extractTikTokUrl(text);
+        if (
+          detected &&
+          detected.includes("tiktok.com") &&
+          detected !== lastSeenClipboardRef.current
+        ) {
+          setClipboardUrl(detected);
+        }
+      } catch {
+        // Abaikan diam-diam jika clipboard sedang tidak bisa dibaca
+      }
+    };
+
+    // Jalankan sekali saat halaman dibuka (beri jeda singkat agar Share Target jalan duluan)
+    const initialTimer = window.setTimeout(checkClipboard, 250);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        checkClipboard();
+      }
+    };
+
+    window.addEventListener("focus", checkClipboard);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.removeEventListener("focus", checkClipboard);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
   }, []);
 
   const resetMediaState = () => {
@@ -175,6 +234,9 @@ export default function Home() {
   const fetchContent = async (rawUrl: string) => {
     const cleanUrl = extractTikTokUrl(rawUrl);
     if (!cleanUrl) return;
+
+    lastSeenClipboardRef.current = cleanUrl;
+    setClipboardUrl(null);
 
     setLoading(true);
     setError("");
@@ -441,6 +503,46 @@ export default function Home() {
                 {loading ? "Memproses..." : "Ambil"}
               </button>
             </form>
+
+            {clipboardUrl && (
+              <div className="flex items-center justify-between gap-3 bg-surface-elevated border border-hairline rounded-[6px] px-3.5 py-2.5">
+                <div className="flex flex-col min-w-0">
+                  <span className="text-[11px] font-mono uppercase tracking-wider text-on-surface-muted">
+                    Tautan terdeteksi di clipboard
+                  </span>
+                  <span className="text-[12px] font-mono text-on-surface truncate">
+                    {clipboardUrl}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = clipboardUrl;
+                      lastSeenClipboardRef.current = target;
+                      setClipboardUrl(null);
+                      setUrl(target);
+                      fetchContent(target);
+                    }}
+                    className="bg-primary text-on-primary text-[12px] font-medium px-3 py-1.5 rounded-[4px] hover:opacity-90 transition-opacity cursor-pointer"
+                  >
+                    Ambil
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      lastSeenClipboardRef.current = clipboardUrl;
+                      setClipboardUrl(null);
+                    }}
+                    aria-label="Abaikan tautan clipboard"
+                    className="inline-flex items-center justify-center w-7 h-7 rounded-[4px] text-on-surface-muted hover:text-on-surface hover:bg-surface-hover transition-colors cursor-pointer"
+                  >
+                    <CloseIcon />
+                  </button>
+                </div>
+              </div>
+            )}
 
             {error && (
               <p
