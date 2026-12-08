@@ -2,13 +2,13 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "Kleitik - TikTok Downloader",
-    short_name: "Kleitik",
+    name: "kleitik — TikTok Downloader",
+    short_name: "kleitik",
     description: "Unduh video HD & foto slide TikTok tanpa watermark.",
     start_url: "/",
     display: "standalone",
-    background_color: "#020617",
-    theme_color: "#020617",
+    background_color: "#09090B",
+    theme_color: "#09090B",
     icons: [
       {
         src: "/icon-192.png",

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, FormEvent } from "react";
+import { useState, useEffect, useRef, FormEvent, MouseEvent } from "react";
 
 interface VideoData {
   id: string;
@@ -21,14 +21,25 @@ interface HistoryItem {
   id: string;
   sourceUrl: string;
   title: string;
-  author: string;
+  username: string;
   cover: string;
   isPhoto: boolean;
-  savedAt: string;
 }
 
 const HISTORY_KEY = "kleitik_history";
 const MAX_HISTORY = 8;
+
+function formatTime(seconds: number): string {
+  if (!seconds || !Number.isFinite(seconds)) return "0:00";
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+function extractTikTokUrl(raw: string): string {
+  const match = raw.match(/https?:\/\/[^\s]*tiktok\.com[^\s]*/i);
+  return match ? match[0] : raw.trim();
+}
 
 export default function Home() {
   const [url, setUrl] = useState("");
@@ -37,53 +48,79 @@ export default function Home() {
   const [error, setError] = useState("");
   const [videoData, setVideoData] = useState<VideoData | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
-
-  // Menyimpan progres tiap tombol: { "hd": 45, "sd": 100, "img-0": null }
   const [progressMap, setProgressMap] = useState<Record<string, number | null>>(
     {},
   );
 
-  // Muat riwayat dari localStorage saat komponen mount
+  // State player video
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [isVideoPlaying, setIsVideoPlaying] = useState(false);
+  const [videoTime, setVideoTime] = useState(0);
+  const [videoDuration, setVideoDuration] = useState(0);
+
+  // State player audio
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [isAudioPlaying, setIsAudioPlaying] = useState(false);
+  const [audioTime, setAudioTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
+
   useEffect(() => {
     try {
       const saved = localStorage.getItem(HISTORY_KEY);
       if (saved) setHistory(JSON.parse(saved));
     } catch {
-      // Abaikan jika storage korup/tidak tersedia
+      // Abaikan jika storage tidak tersedia
     }
   }, []);
+
+  const resetMediaState = () => {
+    setIsVideoPlaying(false);
+    setVideoTime(0);
+    setVideoDuration(0);
+    setIsAudioPlaying(false);
+    setAudioTime(0);
+    setAudioDuration(0);
+  };
 
   const saveToHistory = (data: VideoData) => {
     const newItem: HistoryItem = {
       id: data.id,
       sourceUrl: data.sourceUrl,
       title: data.title || "Konten TikTok",
-      author: data.author,
+      username: data.username || data.author || "tiktok",
       cover: data.cover,
       isPhoto: Boolean(data.images && data.images.length > 0),
-      savedAt: new Date().toLocaleDateString("id-ID", {
-        day: "numeric",
-        month: "short",
-      }),
     };
 
     setHistory((prev) => {
       const filtered = prev.filter((item) => item.id !== newItem.id);
       const updated = [newItem, ...filtered].slice(0, MAX_HISTORY);
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
+      try {
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
+      } catch {
+        // Abaikan jika quota penuh
+      }
       return updated;
     });
   };
 
   const clearHistory = () => {
     setHistory([]);
-    localStorage.removeItem(HISTORY_KEY);
+    try {
+      localStorage.removeItem(HISTORY_KEY);
+    } catch {
+      // Abaikan
+    }
   };
 
   const removeHistoryItem = (id: string) => {
     setHistory((prev) => {
       const updated = prev.filter((item) => item.id !== id);
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
+      try {
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
+      } catch {
+        // Abaikan
+      }
       return updated;
     });
   };
@@ -91,22 +128,29 @@ export default function Home() {
   const handlePaste = async () => {
     try {
       const text = await navigator.clipboard.readText();
-      if (text) setUrl(text);
+      if (text) {
+        setUrl(extractTikTokUrl(text));
+        setError("");
+      }
     } catch {
-      setError("Izin clipboard ditolak. Silakan tempel manual (Ctrl+V).");
+      setError("Izin clipboard ditolak. Tempel manual tautan di kolom input.");
     }
   };
 
-  const fetchContent = async (targetUrl: string) => {
+  const fetchContent = async (rawUrl: string) => {
+    const cleanUrl = extractTikTokUrl(rawUrl);
+    if (!cleanUrl) return;
+
     setLoading(true);
     setError("");
     setVideoData(null);
+    resetMediaState();
 
     try {
       const res = await fetch("/api/download", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: targetUrl }),
+        body: JSON.stringify({ url: cleanUrl }),
       });
 
       const data = await res.json();
@@ -127,10 +171,9 @@ export default function Home() {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!url.trim()) return;
-    await fetchContent(url.trim());
+    await fetchContent(url);
   };
 
-  // Membuat prefix nama file yang rapi: kleitik-@username-idvideo
   const getBaseFilename = (data: VideoData) => {
     const cleanUser = (data.username || "user")
       .replace(/^@/, "")
@@ -139,14 +182,12 @@ export default function Home() {
     return `kleitik-@${cleanUser}-${cleanId}`;
   };
 
-  // Download via stream agar bisa menampilkan progres 0-100%
   const downloadWithProgress = async (
     key: string,
     fileUrl: string,
     filename: string,
   ) => {
     if (key in progressMap) return;
-
     setProgressMap((prev) => ({ ...prev, [key]: 0 }));
 
     try {
@@ -167,7 +208,7 @@ export default function Home() {
         if (done) break;
 
         if (value) {
-          chunks.push(value);
+          chunks.push(new Uint8Array(value));
           received += value.length;
 
           if (contentLength > 0) {
@@ -177,7 +218,6 @@ export default function Home() {
             );
             setProgressMap((prev) => ({ ...prev, [key]: percent }));
           } else {
-            // null berarti ukuran total tidak dikirim server (mode indeterminate)
             setProgressMap((prev) => ({ ...prev, [key]: null }));
           }
         }
@@ -220,318 +260,658 @@ export default function Home() {
     setDownloadingAll(false);
   };
 
-  const renderProgressLabel = (key: string, defaultLabel: string) => {
-    if (!(key in progressMap)) return defaultLabel;
-    const val = progressMap[key];
-    return val === null ? "Mengunduh..." : `Mengunduh ${val}%`;
+  // Kontrol Video Player
+  const toggleVideoPlay = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) {
+      if (audioRef.current && !audioRef.current.paused) {
+        audioRef.current.pause();
+        setIsAudioPlaying(false);
+      }
+      v.play();
+      setIsVideoPlaying(true);
+    } else {
+      v.pause();
+      setIsVideoPlaying(false);
+    }
+  };
+
+  const seekVideo = (e: MouseEvent<HTMLDivElement>) => {
+    const v = videoRef.current;
+    if (!v || !videoDuration) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(
+      0,
+      Math.min(1, (e.clientX - rect.left) / rect.width),
+    );
+    v.currentTime = ratio * videoDuration;
+    setVideoTime(v.currentTime);
+  };
+
+  // Kontrol Audio Player
+  const toggleAudioPlay = () => {
+    const a = audioRef.current;
+    if (!a) return;
+    if (a.paused) {
+      if (videoRef.current && !videoRef.current.paused) {
+        videoRef.current.pause();
+        setIsVideoPlaying(false);
+      }
+      a.play();
+      setIsAudioPlaying(true);
+    } else {
+      a.pause();
+      setIsAudioPlaying(false);
+    }
+  };
+
+  const seekAudio = (e: MouseEvent<HTMLDivElement>) => {
+    const a = audioRef.current;
+    if (!a || !audioDuration) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(
+      0,
+      Math.min(1, (e.clientX - rect.left) / rect.width),
+    );
+    a.currentTime = ratio * audioDuration;
+    setAudioTime(a.currentTime);
   };
 
   const isPhotoPost = Boolean(videoData?.images && videoData.images.length > 0);
   const baseName = videoData ? getBaseFilename(videoData) : "kleitik";
+  const videoPercent = videoDuration ? (videoTime / videoDuration) * 100 : 0;
+  const audioPercent = audioDuration ? (audioTime / audioDuration) * 100 : 0;
 
   return (
-    <main className="min-h-screen bg-slate-950 text-white flex flex-col items-center p-4 py-10">
-      <div className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl">
-        <h1 className="text-3xl font-bold text-center text-white tracking-tight">
-          Kleitik
-        </h1>
-        <p className="text-slate-400 text-center text-sm mt-1.5 mb-6">
-          Unduh video HD & foto slide TikTok tanpa watermark.
-        </p>
-
-        {/* Form Input + Tombol Tempel */}
-        <form
-          onSubmit={handleSubmit}
-          className="flex flex-col sm:flex-row gap-3"
-        >
-          <div className="relative flex-1 flex items-center">
-            <input
-              type="text"
-              placeholder="Tempel link video/foto TikTok di sini..."
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              required
-              className="w-full pl-4 pr-20 py-3 rounded-lg bg-slate-800 border border-slate-700 text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
-            />
-            {url ? (
-              <button
-                type="button"
-                onClick={() => setUrl("")}
-                className="absolute right-2 px-3 py-1.5 rounded-md bg-slate-700 hover:bg-slate-600 text-xs font-medium text-slate-200 transition cursor-pointer"
-              >
-                Hapus
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handlePaste}
-                className="absolute right-2 px-3 py-1.5 rounded-md bg-slate-700 hover:bg-slate-600 text-xs font-medium text-cyan-300 transition cursor-pointer"
-              >
-                Tempel
-              </button>
-            )}
-          </div>
-
+    <div className="min-h-dvh w-full flex flex-col items-center px-4 sm:px-6 pb-14">
+      <div className="w-full max-w-[680px] flex flex-col">
+        {/* 1. Ultra-Minimal Header */}
+        <header className="pt-8 pb-6 sm:pt-16 sm:pb-8">
           <button
-            type="submit"
-            disabled={loading}
-            className="px-6 py-3 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold transition disabled:opacity-50 cursor-pointer"
+            type="button"
+            onClick={() => {
+              setUrl("");
+              setVideoData(null);
+              setError("");
+              resetMediaState();
+            }}
+            className="inline-block text-[18px] leading-6 font-semibold tracking-[-0.4px] text-on-surface focus-visible:outline focus-visible:outline-1 focus-visible:outline-on-surface rounded-sm cursor-pointer"
           >
-            {loading ? "Memproses..." : "Proses"}
+            kleitik
           </button>
-        </form>
+        </header>
 
-        {error && (
-          <div className="mt-4 p-3 rounded-lg bg-red-500/10 border border-red-500/50 text-red-400 text-sm text-center">
-            {error}
-          </div>
-        )}
+        <main className="flex flex-col gap-9 sm:gap-12">
+          {/* 2. Focused Input Area */}
+          <section
+            aria-labelledby="main-heading"
+            className="flex flex-col gap-4"
+          >
+            <h1
+              id="main-heading"
+              className="text-[22px] leading-[28px] sm:text-[28px] sm:leading-[34px] font-medium tracking-[-0.5px] text-on-surface text-balance"
+            >
+              Unduh video &amp; foto TikTok tanpa watermark.
+            </h1>
 
-        {/* Hasil Konten + Preview */}
-        {videoData && (
-          <div className="mt-6 p-4 rounded-xl bg-slate-800/50 border border-slate-700 space-y-4">
-            <div>
-              <p className="font-semibold text-sm line-clamp-2">
-                {videoData.title || "Konten TikTok"}
-              </p>
-              <p className="text-xs text-slate-400 mt-1">
-                {videoData.author} (@{videoData.username})
-              </p>
-            </div>
+            <form
+              onSubmit={handleSubmit}
+              className="flex flex-col sm:flex-row sm:items-center bg-surface-elevated border border-hairline rounded-[6px] focus-within:border-on-surface transition-colors duration-150 p-1.5 sm:p-1 sm:pl-4 gap-1.5 sm:gap-2"
+            >
+              <label htmlFor="tiktok-url-input" className="sr-only">
+                Tautan TikTok
+              </label>
 
-            {isPhotoPost ? (
-              /* Mode Foto Slide */
-              <div className="space-y-4">
-                {videoData.music && (
-                  <div className="bg-slate-900 border border-slate-700 rounded-lg p-3">
-                    <p className="text-xs text-slate-400 mb-2">Preview Audio</p>
-                    <audio
-                      controls
-                      src={videoData.music}
-                      className="w-full h-9"
-                    />
-                  </div>
-                )}
+              <div className="flex items-center gap-1.5 flex-1 min-w-0 pl-2.5 sm:pl-0">
+                <input
+                  id="tiktok-url-input"
+                  type="text"
+                  inputMode="url"
+                  autoComplete="off"
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder="Tempel tautan TikTok..."
+                  required
+                  className="w-full min-w-0 bg-transparent text-on-surface placeholder:text-on-surface-muted text-[14px] leading-5 py-2 sm:py-0 border-0 focus:ring-0 focus:outline-none"
+                />
 
-                <div className="flex flex-col sm:flex-row gap-2">
+                {url ? (
                   <button
                     type="button"
-                    onClick={handleDownloadAllImages}
-                    disabled={downloadingAll}
-                    className="flex-1 py-2.5 px-4 rounded-lg bg-pink-600 hover:bg-pink-500 text-white text-sm font-semibold transition disabled:opacity-50 cursor-pointer"
+                    onClick={() => {
+                      setUrl("");
+                      setError("");
+                    }}
+                    className="shrink-0 bg-transparent text-on-surface-muted text-[12px] font-medium px-2.5 py-1.5 rounded-[4px] hover:text-on-surface hover:bg-surface-hover transition-colors cursor-pointer"
                   >
-                    {downloadingAll
-                      ? "Mengunduh semua foto..."
-                      : `Download Semua Foto (${videoData.images!.length})`}
+                    Hapus
                   </button>
-                  {videoData.music && (
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handlePaste}
+                    className="shrink-0 bg-transparent text-on-surface-muted text-[12px] font-medium px-2.5 py-1.5 rounded-[4px] hover:text-on-surface hover:bg-surface-hover transition-colors cursor-pointer"
+                  >
+                    Tempel
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full sm:w-auto shrink-0 inline-flex items-center justify-center bg-primary text-on-primary text-[14px] font-medium px-4 py-2.5 sm:py-2 rounded-[4px] border border-primary hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+              >
+                {loading ? "Memproses..." : "Ambil"}
+              </button>
+            </form>
+
+            {error && (
+              <p
+                role="alert"
+                className="text-[13px] leading-[18px] text-on-surface bg-surface-elevated border border-hairline rounded-[6px] px-4 py-3"
+              >
+                {error}
+              </p>
+            )}
+          </section>
+
+          {/* 3. Clean Result Area */}
+          {videoData && (
+            <section
+              aria-label="Hasil tautan"
+              className="bg-surface-elevated border border-hairline rounded-[8px] p-4 sm:p-6"
+            >
+              {isPhotoPost ? (
+                /* Mode Slideshow Foto */
+                <div className="flex flex-col gap-5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex flex-col gap-1 min-w-0">
+                      <h2 className="text-[15px] sm:text-[16px] leading-[22px] font-medium tracking-[-0.2px] text-on-surface line-clamp-2">
+                        {videoData.title || "Slideshow TikTok"}
+                      </h2>
+                      <p className="text-[13px] text-on-surface-muted">
+                        @{videoData.username}
+                      </p>
+                    </div>
+                    <span className="shrink-0 font-mono text-[12px] text-on-surface-muted border border-hairline bg-surface px-2 py-0.5 rounded-[4px]">
+                      {videoData.images!.length} foto
+                    </span>
+                  </div>
+
+                  {/* Aksi Batch + Audio Row */}
+                  <div className="flex flex-col gap-2">
                     <button
                       type="button"
-                      onClick={() =>
-                        downloadWithProgress(
-                          "audio",
-                          videoData.music!,
-                          `${baseName}-audio.mp3`,
-                        )
-                      }
-                      disabled={"audio" in progressMap}
-                      className="py-2.5 px-4 rounded-lg border border-slate-600 hover:bg-slate-700 text-slate-200 text-sm transition disabled:opacity-60 cursor-pointer"
+                      onClick={handleDownloadAllImages}
+                      disabled={downloadingAll}
+                      className="w-full inline-flex items-center justify-between bg-primary text-on-primary text-[14px] font-medium px-4 py-3 rounded-[6px] border border-primary hover:opacity-90 disabled:opacity-60 transition-opacity cursor-pointer"
                     >
-                      {renderProgressLabel("audio", "Download Audio (MP3)")}
+                      <span>
+                        {downloadingAll
+                          ? "Mengunduh semua foto..."
+                          : "Download Semua Foto"}
+                      </span>
+                      <span className="font-mono text-[12px] tabular-nums opacity-80">
+                        {videoData.images!.length} file
+                      </span>
                     </button>
-                  )}
-                </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  {videoData.images!.map((imgUrl, idx) => {
-                    const key = `img-${idx}`;
-                    return (
-                      <div
-                        key={idx}
-                        className="bg-slate-900 border border-slate-700 rounded-lg overflow-hidden flex flex-col"
-                      >
-                        <img
-                          src={imgUrl}
-                          alt={`Slide ${idx + 1}`}
-                          className="w-full h-44 object-cover"
+                    {videoData.music && (
+                      <div className="flex items-center gap-3 bg-surface border border-hairline rounded-[6px] px-3 py-2">
+                        <audio
+                          ref={audioRef}
+                          src={videoData.music}
+                          onLoadedMetadata={(e) =>
+                            setAudioDuration(e.currentTarget.duration)
+                          }
+                          onTimeUpdate={(e) =>
+                            setAudioTime(e.currentTarget.currentTime)
+                          }
+                          onEnded={() => setIsAudioPlaying(false)}
                         />
+                        <button
+                          type="button"
+                          onClick={toggleAudioPlay}
+                          aria-label={
+                            isAudioPlaying ? "Jeda audio" : "Putar audio"
+                          }
+                          className="inline-flex items-center justify-center w-7 h-7 rounded-[4px] text-on-surface-muted hover:text-on-surface hover:bg-surface-hover transition-colors cursor-pointer"
+                        >
+                          {isAudioPlaying ? <PauseIcon /> : <PlayIcon />}
+                        </button>
+
+                        <div className="flex-1 flex items-center gap-2.5 min-w-0">
+                          <div
+                            onClick={seekAudio}
+                            className="flex-1 py-2 cursor-pointer"
+                          >
+                            <div className="h-0.5 bg-hairline rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-on-surface-muted transition-[width] duration-100"
+                                style={{ width: `${audioPercent}%` }}
+                              />
+                            </div>
+                          </div>
+                          <span className="font-mono text-[12px] text-on-surface-muted tabular-nums shrink-0">
+                            {formatTime(
+                              isAudioPlaying ? audioTime : audioDuration,
+                            )}
+                          </span>
+                        </div>
+
                         <button
                           type="button"
                           onClick={() =>
                             downloadWithProgress(
-                              key,
-                              imgUrl,
-                              `${baseName}-foto-${idx + 1}.jpg`,
+                              "audio",
+                              videoData.music!,
+                              `${baseName}-audio.mp3`,
                             )
                           }
-                          disabled={key in progressMap}
-                          className="w-full py-2 bg-slate-800 hover:bg-cyan-500 hover:text-slate-950 text-xs font-medium transition disabled:opacity-60 cursor-pointer"
+                          disabled={"audio" in progressMap}
+                          className="shrink-0 bg-surface-elevated text-on-surface font-mono text-[12px] px-2.5 py-1 rounded-[4px] border border-hairline hover:bg-surface-hover disabled:opacity-60 transition-colors cursor-pointer"
                         >
-                          {renderProgressLabel(key, `Download Foto ${idx + 1}`)}
+                          {"audio" in progressMap
+                            ? progressMap["audio"] === null
+                              ? "..."
+                              : `${progressMap["audio"]}%`
+                            : "MP3"}
                         </button>
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : (
-              /* Mode Video + Preview Langsung */
-              <div className="flex flex-col sm:flex-row gap-4 items-start">
-                <div className="w-full sm:w-44 shrink-0 rounded-lg overflow-hidden bg-black border border-slate-700">
-                  <video
-                    controls
-                    playsInline
-                    poster={videoData.cover}
-                    src={videoData.sdVideo}
-                    className="w-full max-h-72 object-contain"
-                  />
-                </div>
-
-                <div className="flex-1 w-full flex flex-col gap-2.5">
-                  {videoData.hdVideo && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        downloadWithProgress(
-                          "hd",
-                          videoData.hdVideo!,
-                          `${baseName}-hd.mp4`,
-                        )
-                      }
-                      disabled={"hd" in progressMap}
-                      className="relative overflow-hidden w-full py-2.5 px-4 rounded-lg bg-pink-600 hover:bg-pink-500 text-white text-sm font-medium text-center transition disabled:opacity-80 cursor-pointer"
-                    >
-                      {typeof progressMap["hd"] === "number" && (
-                        <span
-                          className="absolute inset-y-0 left-0 bg-white/20 transition-all duration-150"
-                          style={{ width: `${progressMap["hd"]}%` }}
-                        />
-                      )}
-                      <span className="relative">
-                        {renderProgressLabel(
-                          "hd",
-                          `Download HD ${
-                            videoData.hdSize ? `(${videoData.hdSize})` : ""
-                          }`,
-                        )}
-                      </span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      downloadWithProgress(
-                        "sd",
-                        videoData.sdVideo,
-                        `${baseName}-sd.mp4`,
-                      )
-                    }
-                    disabled={"sd" in progressMap}
-                    className="relative overflow-hidden w-full py-2.5 px-4 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-sm font-medium text-center transition disabled:opacity-80 cursor-pointer"
-                  >
-                    {typeof progressMap["sd"] === "number" && (
-                      <span
-                        className="absolute inset-y-0 left-0 bg-white/20 transition-all duration-150"
-                        style={{ width: `${progressMap["sd"]}%` }}
-                      />
                     )}
-                    <span className="relative">
-                      {renderProgressLabel(
-                        "sd",
-                        `Download Standar ${
-                          videoData.sdSize ? `(${videoData.sdSize})` : ""
-                        }`,
-                      )}
-                    </span>
-                  </button>
+                  </div>
 
-                  {videoData.music && (
-                    <div className="pt-2 border-t border-slate-700 space-y-2">
-                      <audio
-                        controls
-                        src={videoData.music}
-                        className="w-full h-9"
+                  {/* Grid Foto (2 kolom di HP, 3 kolom di Desktop) */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
+                    {videoData.images!.map((imgUrl, idx) => {
+                      const key = `img-${idx}`;
+                      const pct = progressMap[key];
+                      const isDownloading = key in progressMap;
+
+                      return (
+                        <div
+                          key={idx}
+                          className="bg-surface border border-hairline rounded-[6px] overflow-hidden flex flex-col"
+                        >
+                          <div className="relative aspect-[3/4] bg-surface">
+                            <img
+                              src={imgUrl}
+                              alt={`Foto slide ${idx + 1}`}
+                              className="w-full h-full object-cover"
+                            />
+                            <span className="absolute top-2 left-2 font-mono text-[11px] bg-surface/85 text-on-surface border border-hairline px-1.5 py-0.5 rounded-[4px] tabular-nums">
+                              {String(idx + 1).padStart(2, "0")}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadWithProgress(
+                                key,
+                                imgUrl,
+                                `${baseName}-foto-${idx + 1}.jpg`,
+                              )
+                            }
+                            disabled={isDownloading}
+                            className="relative overflow-hidden w-full py-2 px-2 border-t border-hairline text-[12px] font-medium text-on-surface hover:bg-surface-hover disabled:opacity-70 transition-colors cursor-pointer"
+                          >
+                            {typeof pct === "number" && (
+                              <span
+                                className="absolute left-0 bottom-0 h-0.5 bg-on-surface opacity-60 transition-[width] duration-100"
+                                style={{ width: `${pct}%` }}
+                              />
+                            )}
+                            <span className="relative tabular-nums">
+                              {isDownloading
+                                ? pct === null
+                                  ? "Mengunduh..."
+                                  : `${pct}%`
+                                : "Unduh"}
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                /* Mode Video (Stitch Layout) */
+                <div className="grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-5 sm:gap-6 items-stretch">
+                  {/* Left: 9:16 Video Preview */}
+                  <div className="flex flex-col gap-2 w-full max-w-[210px] mx-auto sm:max-w-none sm:w-[180px]">
+                    <div
+                      onClick={toggleVideoPlay}
+                      className="relative w-full aspect-[9/16] rounded-[6px] overflow-hidden bg-surface border border-hairline cursor-pointer"
+                    >
+                      <video
+                        ref={videoRef}
+                        src={videoData.sdVideo}
+                        poster={videoData.cover}
+                        playsInline
+                        preload="metadata"
+                        onLoadedMetadata={(e) =>
+                          setVideoDuration(e.currentTarget.duration)
+                        }
+                        onTimeUpdate={(e) =>
+                          setVideoTime(e.currentTarget.currentTime)
+                        }
+                        onEnded={() => setIsVideoPlaying(false)}
+                        className="w-full h-full object-cover"
                       />
+                    </div>
+
+                    {/* Minimal monochrome playback bar */}
+                    <div className="flex items-center gap-2 px-0.5">
+                      <button
+                        type="button"
+                        onClick={toggleVideoPlay}
+                        aria-label={
+                          isVideoPlaying
+                            ? "Jeda pratinjau video"
+                            : "Putar pratinjau video"
+                        }
+                        className="inline-flex items-center justify-center w-7 h-7 rounded-[4px] text-on-surface-muted hover:text-on-surface hover:bg-surface-hover transition-colors cursor-pointer"
+                      >
+                        {isVideoPlaying ? <PauseIcon /> : <PlayIcon />}
+                      </button>
+
+                      <div
+                        onClick={seekVideo}
+                        className="flex-1 py-2 cursor-pointer"
+                      >
+                        <div className="h-0.5 bg-hairline rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-on-surface transition-[width] duration-100"
+                            style={{ width: `${videoPercent}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <span className="font-mono text-[12px] text-on-surface-muted tabular-nums shrink-0">
+                        {formatTime(isVideoPlaying ? videoTime : videoDuration)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Right: Metadata, Download Actions, Filename */}
+                  <div className="flex flex-col justify-between gap-5 sm:gap-6 min-w-0">
+                    <div className="flex flex-col gap-1">
+                      <h2 className="text-[15px] sm:text-[16px] leading-[22px] font-medium tracking-[-0.2px] text-on-surface line-clamp-2 text-pretty">
+                        {videoData.title || "Video TikTok"}
+                      </h2>
+                      <p className="text-[13px] leading-[18px] text-on-surface-muted">
+                        @{videoData.username}
+                      </p>
+                    </div>
+
+                    {/* Vertical stack of download actions */}
+                    <div className="flex flex-col gap-2">
+                      {/* 1. Primary solid white button (HD) */}
+                      {videoData.hdVideo && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadWithProgress(
+                              "hd",
+                              videoData.hdVideo!,
+                              `${baseName}-hd.mp4`,
+                            )
+                          }
+                          disabled={"hd" in progressMap}
+                          className="relative overflow-hidden w-full inline-flex items-center justify-between gap-3 bg-primary text-on-primary text-[14px] font-medium px-4 py-3 rounded-[6px] border border-primary hover:opacity-90 disabled:opacity-90 transition-opacity cursor-pointer"
+                        >
+                          {typeof progressMap["hd"] === "number" && (
+                            <span
+                              className="absolute left-0 bottom-0 h-0.5 bg-on-primary opacity-45 transition-[width] duration-100"
+                              style={{ width: `${progressMap["hd"]}%` }}
+                            />
+                          )}
+                          <span className="relative z-10">Download HD</span>
+                          <span className="relative z-10 font-mono text-[12px] tabular-nums opacity-80">
+                            {"hd" in progressMap
+                              ? progressMap["hd"] === null
+                                ? "Mengunduh..."
+                                : `${progressMap["hd"]}%${
+                                    videoData.hdSize
+                                      ? ` • ${videoData.hdSize}`
+                                      : ""
+                                  }`
+                              : videoData.hdSize || "No Watermark"}
+                          </span>
+                        </button>
+                      )}
+
+                      {/* 2. Secondary dark bordered button (SD) */}
                       <button
                         type="button"
                         onClick={() =>
                           downloadWithProgress(
-                            "audio",
-                            videoData.music!,
-                            `${baseName}-audio.mp3`,
+                            "sd",
+                            videoData.sdVideo,
+                            `${baseName}-sd.mp4`,
                           )
                         }
-                        disabled={"audio" in progressMap}
-                        className="w-full py-2 px-4 rounded-lg border border-slate-600 hover:bg-slate-700 text-slate-300 text-sm text-center transition disabled:opacity-60 cursor-pointer"
+                        disabled={"sd" in progressMap}
+                        className="relative overflow-hidden w-full inline-flex items-center justify-between gap-3 bg-surface text-on-surface text-[14px] font-medium px-4 py-3 rounded-[6px] border border-hairline hover:bg-surface-hover disabled:opacity-80 transition-colors cursor-pointer"
                       >
-                        {renderProgressLabel("audio", "Download Audio (MP3)")}
+                        {typeof progressMap["sd"] === "number" && (
+                          <span
+                            className="absolute left-0 bottom-0 h-0.5 bg-on-surface opacity-50 transition-[width] duration-100"
+                            style={{ width: `${progressMap["sd"]}%` }}
+                          />
+                        )}
+                        <span className="relative z-10">Download Standar</span>
+                        <span className="relative z-10 font-mono text-[12px] text-on-surface-muted tabular-nums">
+                          {"sd" in progressMap
+                            ? progressMap["sd"] === null
+                              ? "Mengunduh..."
+                              : `${progressMap["sd"]}%${
+                                  videoData.sdSize
+                                    ? ` • ${videoData.sdSize}`
+                                    : ""
+                                }`
+                            : videoData.sdSize || "MP4"}
+                        </span>
                       </button>
+
+                      {/* 3. Minimal dark audio preview row */}
+                      {videoData.music && (
+                        <div className="flex items-center gap-3 bg-surface border border-hairline rounded-[6px] px-3 py-2">
+                          <audio
+                            ref={audioRef}
+                            src={videoData.music}
+                            onLoadedMetadata={(e) =>
+                              setAudioDuration(e.currentTarget.duration)
+                            }
+                            onTimeUpdate={(e) =>
+                              setAudioTime(e.currentTarget.currentTime)
+                            }
+                            onEnded={() => setIsAudioPlaying(false)}
+                          />
+                          <button
+                            type="button"
+                            onClick={toggleAudioPlay}
+                            aria-label={
+                              isAudioPlaying ? "Jeda audio" : "Putar audio"
+                            }
+                            className="inline-flex items-center justify-center w-7 h-7 rounded-[4px] text-on-surface-muted hover:text-on-surface hover:bg-surface-hover transition-colors cursor-pointer"
+                          >
+                            {isAudioPlaying ? <PauseIcon /> : <PlayIcon />}
+                          </button>
+
+                          <div className="flex-1 flex items-center gap-2.5 min-w-0">
+                            <div
+                              onClick={seekAudio}
+                              className="flex-1 py-2 cursor-pointer"
+                            >
+                              <div className="h-0.5 bg-hairline rounded-full overflow-hidden">
+                                <div
+                                  className="h-full bg-on-surface-muted transition-[width] duration-100"
+                                  style={{ width: `${audioPercent}%` }}
+                                />
+                              </div>
+                            </div>
+                            <span className="font-mono text-[12px] text-on-surface-muted tabular-nums shrink-0">
+                              {formatTime(
+                                isAudioPlaying ? audioTime : audioDuration,
+                              )}
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadWithProgress(
+                                "audio",
+                                videoData.music!,
+                                `${baseName}-audio.mp3`,
+                              )
+                            }
+                            disabled={"audio" in progressMap}
+                            className="shrink-0 bg-surface-elevated text-on-surface font-mono text-[12px] px-2.5 py-1 rounded-[4px] border border-hairline hover:bg-surface-hover disabled:opacity-60 transition-colors cursor-pointer"
+                          >
+                            {"audio" in progressMap
+                              ? progressMap["audio"] === null
+                                ? "..."
+                                : `${progressMap["audio"]}%`
+                              : "MP3"}
+                          </button>
+                        </div>
+                      )}
                     </div>
-                  )}
+
+                    {/* Subtle filename preview */}
+                    <p className="font-mono text-[12px] leading-4 text-on-surface-muted truncate">
+                      {baseName}-hd.mp4
+                    </p>
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+              )}
+            </section>
+          )}
 
-      {/* Riwayat Unduhan Lokal */}
-      {history.length > 0 && (
-        <section className="w-full max-w-2xl mt-6 bg-slate-900 border border-slate-800 rounded-xl p-5">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-slate-200">
-              Riwayat Terakhir ({history.length})
-            </h2>
-            <button
-              type="button"
-              onClick={clearHistory}
-              className="text-xs text-slate-400 hover:text-red-400 transition cursor-pointer"
-            >
-              Bersihkan Semua
-            </button>
-          </div>
-
-          <div className="space-y-2">
-            {history.map((item) => (
-              <div
-                key={item.id}
-                className="flex items-center gap-3 p-2.5 rounded-lg bg-slate-800/60 border border-slate-800 hover:border-slate-700 transition"
+          {/* 4. Discreet History List */}
+          <section
+            aria-labelledby="history-heading"
+            className="flex flex-col gap-3"
+          >
+            <div className="flex items-center justify-between">
+              <h2
+                id="history-heading"
+                className="text-[14px] font-medium text-on-surface-muted"
               >
-                <img
-                  src={item.cover}
-                  alt={item.title}
-                  className="w-11 h-14 object-cover rounded shrink-0"
-                />
+                Riwayat
+              </h2>
+              {history.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setUrl(item.sourceUrl);
-                    fetchContent(item.sourceUrl);
-                  }}
-                  className="flex-1 text-left min-w-0 cursor-pointer"
+                  onClick={clearHistory}
+                  className="bg-transparent text-on-surface-muted text-[12px] font-medium px-2 py-1 rounded-[4px] hover:text-on-surface hover:bg-surface-hover transition-colors cursor-pointer"
                 >
-                  <p className="text-sm font-medium text-slate-100 truncate">
-                    {item.title}
-                  </p>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    {item.author} • {item.isPhoto ? "Foto" : "Video"} •{" "}
-                    {item.savedAt}
-                  </p>
+                  Bersihkan
                 </button>
-                <button
-                  type="button"
-                  onClick={() => removeHistoryItem(item.id)}
-                  title="Hapus dari riwayat"
-                  className="px-2 py-1 text-xs text-slate-500 hover:text-red-400 cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-    </main>
+              )}
+            </div>
+
+            {history.length > 0 ? (
+              <ul className="divide-y divide-hairline border-t border-b border-hairline">
+                {history.map((item) => (
+                  <li
+                    key={item.id}
+                    className="group flex items-center justify-between gap-3 py-3 hover:bg-surface-hover px-2 -mx-2 rounded-[6px] transition-colors duration-150"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUrl(item.sourceUrl);
+                        fetchContent(item.sourceUrl);
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <img
+                        src={item.cover}
+                        alt={item.title}
+                        className="w-8 h-10 object-cover rounded-[4px] shrink-0 border border-hairline bg-surface-elevated"
+                      />
+                      <div className="flex flex-col min-w-0">
+                        <span className="text-[14px] leading-5 text-on-surface truncate">
+                          {item.title}
+                        </span>
+                        <span className="text-[13px] leading-[18px] text-on-surface-muted truncate">
+                          @{item.username} ·{" "}
+                          {item.isPhoto ? "Slideshow" : "Video"}
+                        </span>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => removeHistoryItem(item.id)}
+                      aria-label="Hapus riwayat"
+                      className="shrink-0 inline-flex items-center justify-center w-8 h-8 rounded-[4px] text-on-surface-muted opacity-100 sm:opacity-0 sm:group-hover:opacity-100 hover:text-on-surface focus-visible:opacity-100 transition-opacity cursor-pointer"
+                    >
+                      <CloseIcon />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-[13px] leading-[18px] text-on-surface-muted py-4 border-t border-b border-hairline">
+                Belum ada riwayat unduhan.
+              </p>
+            )}
+          </section>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+function PlayIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <path d="M8 5.14v13.72a1 1 0 0 0 1.53.85l10.6-6.86a1 1 0 0 0 0-1.7L9.53 4.29A1 1 0 0 0 8 5.14Z" />
+    </svg>
+  );
+}
+
+function PauseIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <rect x="6" y="5" width="4" height="14" rx="1" />
+      <rect x="14" y="5" width="4" height="14" rx="1" />
+    </svg>
+  );
+}
+
+function CloseIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M18 6 6 18M6 6l12 12" />
+    </svg>
   );
 }
