@@ -1,13 +1,43 @@
 import { NextResponse } from "next/server";
+import { fetchInstagramMedia } from "@/lib/instagram";
 
 export async function POST(req: Request) {
   try {
-    const { url } = await req.json();
+    const body = await req.json();
+    const url = typeof body?.url === "string" ? body.url.trim() : "";
 
-    if (!url || !url.includes("tiktok.com")) {
+    if (!url) {
       return NextResponse.json(
-        { error: "Masukkan link TikTok yang valid." },
-        { status: 400 }
+        { error: "Masukkan tautan TikTok atau Instagram yang valid." },
+        { status: 400 },
+      );
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(url);
+    } catch {
+      return NextResponse.json(
+        { error: "Format tautan tidak valid." },
+        { status: 400 },
+      );
+    }
+
+    // 1. Cek Instagram terlebih dahulu (SEBELUM validasi TikTok)
+    const isInstagram = /(?:^|\.)(?:instagram\.com|instagr\.am)$/i.test(
+      parsedUrl.hostname,
+    );
+
+    if (isInstagram) {
+      const data = await fetchInstagramMedia(url);
+      return NextResponse.json(data);
+    }
+
+    // 2. Jika bukan Instagram, baru validasi TikTok
+    if (!parsedUrl.hostname.toLowerCase().includes("tiktok.com")) {
+      return NextResponse.json(
+        { error: "Masukkan tautan TikTok atau Instagram yang valid." },
+        { status: 400 },
       );
     }
 
@@ -29,7 +59,7 @@ export async function POST(req: Request) {
     if (result.code !== 0 || !result.data) {
       return NextResponse.json(
         { error: "Video tidak ditemukan atau akun bersifat privat." },
-        { status: 404 }
+        { status: 404 },
       );
     }
 
@@ -38,6 +68,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       id: d.id || String(Date.now()),
       sourceUrl: url,
+      platform: "tiktok",
       title: d.title,
       author: d.author?.nickname || "Tanpa Nama",
       username: d.author?.unique_id || d.author?.nickname || "tiktok",
@@ -49,10 +80,10 @@ export async function POST(req: Request) {
       music: d.music,
       images: d.images || [],
     });
-  } catch {
-    return NextResponse.json(
-      { error: "Terjadi kesalahan pada server." },
-      { status: 500 }
-    );
+  } catch (err) {
+    console.error("Download API Error:", err);
+    const message =
+      err instanceof Error ? err.message : "Terjadi kesalahan pada server.";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

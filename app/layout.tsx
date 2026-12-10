@@ -15,9 +15,9 @@ const plexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "kleitik — Unduh video & foto TikTok tanpa watermark",
+  title: "kleitik — Unduh video & foto TikTok dan Instagram",
   description:
-    "Unduh video HD dan foto slide TikTok tanpa watermark dengan cepat.",
+    "Unduh video HD, foto, reels, dan story TikTok & Instagram tanpa watermark dengan cepat.",
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
@@ -30,10 +30,21 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#09090B",
+  themeColor: "#160B10",
   width: "device-width",
   initialScale: 1,
 };
+
+const themeInitScript = `
+  (function () {
+    try {
+      var saved = localStorage.getItem("kleitik_theme");
+      if (saved === "light") {
+        document.documentElement.classList.add("light");
+      }
+    } catch (e) {}
+  })();
+`;
 
 export default function RootLayout({
   children,
@@ -43,8 +54,12 @@ export default function RootLayout({
   return (
     <html
       lang="id"
-      className={`dark ${plexSans.variable} ${plexMono.variable}`}
+      suppressHydrationWarning
+      className={`${plexSans.variable} ${plexMono.variable}`}
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+      </head>
       <body className="bg-surface text-on-surface font-sans antialiased selection:bg-primary selection:text-on-primary">
         {children}
       </body>

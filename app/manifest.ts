@@ -15,9 +15,10 @@ type ExtendedManifest = MetadataRoute.Manifest & {
 
 export default function manifest(): ExtendedManifest {
   return {
-    name: "kleitik — TikTok Downloader",
+    name: "kleitik — TikTok & Instagram Downloader",
     short_name: "kleitik",
-    description: "Unduh video HD & foto slide TikTok tanpa watermark.",
+    description:
+      "Unduh video HD, foto, reels, dan story TikTok & Instagram tanpa watermark.",
     start_url: "/",
     scope: "/",
     display: "standalone",

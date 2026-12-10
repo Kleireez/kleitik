@@ -1,24 +1,51 @@
 @import "tailwindcss";
 
+:root {
+  --bg-surface: #160b10;
+  --bg-surface-elevated: #23131a;
+  --bg-surface-hover: #2e1a23;
+  --border-hairline: #3b222d;
+  --text-on-surface: #f7eceb;
+  --text-on-surface-muted: #b495a0;
+  --accent-primary: #e698ac;
+  --text-on-primary: #160b10;
+  --accent-soft: #2e1822;
+  --accent-soft-text: #e698ac;
+  color-scheme: dark;
+}
+
+:root.light {
+  --bg-surface: #f7eceb;
+  --bg-surface-elevated: #fff9f8;
+  --bg-surface-hover: #efe0de;
+  --border-hairline: #e2cecc;
+  --text-on-surface: #2a1219;
+  --text-on-surface-muted: #7a5661;
+  --accent-primary: #6e2639;
+  --text-on-primary: #fdf7f7;
+  --accent-soft: #efe0df;
+  --accent-soft-text: #6e2639;
+  color-scheme: light;
+}
+
 @theme inline {
-  --color-surface: #09090b;
-  --color-surface-elevated: #111114;
-  --color-surface-hover: #1a1a1f;
-  --color-hairline: #232329;
-  --color-on-surface: #fafafa;
-  --color-on-surface-muted: #8a8a93;
-  --color-primary: #fafafa;
-  --color-on-primary: #09090b;
+  --color-surface: var(--bg-surface);
+  --color-surface-elevated: var(--bg-surface-elevated);
+  --color-surface-hover: var(--bg-surface-hover);
+  --color-hairline: var(--border-hairline);
+  --color-on-surface: var(--text-on-surface);
+  --color-on-surface-muted: var(--text-on-surface-muted);
+  --color-primary: var(--accent-primary);
+  --color-on-primary: var(--text-on-primary);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-soft-text: var(--accent-soft-text);
 
   --font-sans: var(--font-plex-sans), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-plex-mono), ui-monospace, monospace;
 }
 
-html {
-  color-scheme: dark;
-}
-
 body {
-  background-color: #09090b;
-  color: #fafafa;
+  background-color: var(--bg-surface);
+  color: var(--text-on-surface);
+  transition: background-color 150ms ease, color 150ms ease;
 }
